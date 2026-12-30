@@ -108,10 +108,23 @@ def monitor_loop():
     try:
         rb = client.get("/api/v1/shop/balance")
         bal = rb.json() if rb.status_code == 200 else {}
+        cur_bal = float(bal.get("balance") or 0)
         with state_lock:
-            STATE["balance"] = bal.get("balance")
-            STATE["status"] = "monitoring"
+            STATE["balance"] = cur_bal
+            STATE["status"] = "waiting_for_topup" if cur_bal < 7.0 else "monitoring"
         log_msg(f"Startup OK: balance={bal}")
+
+        while cur_bal < 7.0:
+            time.sleep(30.0)
+            try:
+                rb = client.get("/api/v1/shop/balance")
+                if rb.status_code == 200:
+                    cur_bal = float((rb.json() or {}).get("balance") or 0)
+                    with state_lock:
+                        STATE["balance"] = cur_bal
+                        STATE["status"] = "waiting_for_topup" if cur_bal < 7.0 else "monitoring"
+            except Exception as e:
+                log_msg(f"Balance wait err: {e}")
 
         remaining = TARGET_QTY
         spent = 0.0
@@ -203,6 +216,11 @@ def monitor_loop():
 
 
 class Handler(BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.end_headers()
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(parsed.query)
